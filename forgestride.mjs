@@ -57,7 +57,20 @@ export async function createForgestride(source = new URL('./forgestride.wasm', i
     const data=bytes(link)
     return invoke([data],data.length,(args,p,n)=>e.fs_next(...args,p,n))||null
   }
-  return {route,next}
+  function aggregate(pairs,slots) {
+    if(!(pairs instanceof BigUint64Array)||pairs.length%2||pairs.length>200000||
+       !Number.isInteger(slots)||slots<1||slots>100001)throw RangeError('Invalid contribution buffer')
+    const bytes=pairs.byteLength+8*slots
+    const ptr=e.blood_alloc(bytes,16)
+    if(!ptr)throw RangeError('Insufficient memory')
+    try{
+      const out=ptr+pairs.byteLength
+      new BigUint64Array(e.memory.buffer,ptr,pairs.length).set(pairs)
+      if(e.fs_totals(ptr,pairs.length,out,slots)!==1)throw RangeError('Invalid or overflowing contribution total')
+      return Array.from(new BigUint64Array(e.memory.buffer,out,slots),Number)
+    }finally{e.blood_free(ptr,bytes)}
+  }
+  return {route,next,aggregate}
 }
 
 export class GitHubError extends Error {
@@ -116,14 +129,59 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
   }
   const path=(o,r,...rest)=>['repos',o,r,...rest]
   const list=resource=>(o,r,query={},maxPages=20)=>paginate(path(o,r,resource),query,maxPages)
+  async function contributorReport(repositories,{requestBudget=20,maxPages=5,signal}={}){
+    if(!Array.isArray(repositories)||!repositories.length||repositories.length>1000||
+       ![requestBudget,maxPages].every(n=>Number.isInteger(n)&&n>0&&n<=1000))
+      throw RangeError('Use 1–1000 repositories, requests and pages')
+    const names=new Set()
+    const targets=Array.from(repositories,repository=>{
+      if(typeof repository!=='string'||!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repository)||
+         repository.length>256||names.has(repository.toLowerCase()))throw TypeError('Expected distinct owner/repo names')
+      names.add(repository.toLowerCase())
+      return [repository,base+core.route(path(...repository.split('/'),'contributors'),{anon:1,per_page:100})]
+    })
+    const slots=new Map(),pairs=[],coverage=[]
+    let requests=0
+    for(const [repository,first] of targets){
+      let url=first,pages=0
+      const seen=new Set(),ids=new Set()
+      while(url&&requests<requestBudget&&pages<maxPages){
+        if(seen.has(url))throw Error('Pagination loop')
+        seen.add(url)
+        const response=await send('GET',url,{signal})
+        requests++
+        pages++
+        const rows=response.status===204?[]:response.data
+        if(!Array.isArray(rows)||rows.length>100)throw TypeError('Invalid contributor page')
+        for(const item of rows){
+          if(!Number.isSafeInteger(item?.contributions)||item.contributions<0)
+            throw TypeError('Invalid contribution count')
+          let slot=0
+          if(item.id!=null){
+            if(!Number.isSafeInteger(item.id)||item.id<1||ids.has(item.id))throw TypeError('Invalid or repeated account ID')
+            ids.add(item.id)
+            if(!slots.has(item.id))slots.set(item.id,slots.size+1)
+            slot=slots.get(item.id)
+          }else if(item.login!=null)throw TypeError('Missing account ID')
+          pairs.push(BigInt(slot),BigInt(item.contributions))
+        }
+        url=response.next
+      }
+      coverage.push({repository,pages,truncated:Boolean(url)})
+    }
+    const totals=core.aggregate(BigUint64Array.from(pairs),slots.size+1)
+    const accounts=Array.from(slots,([id,slot])=>({id,contributions:totals[slot]}))
+    accounts.sort((a,b)=>b.contributions-a.contributions||a.id-b.id)
+    return {accounts,anonymous:totals[0],requests,coverage,truncated:coverage.some(r=>r.truncated)}
+  }
   return {
-    request,paginate,
+    request,paginate,contributorReport,
     repo:(o,r)=>request('GET',path(o,r)),
     issue:(o,r,i)=>request('GET',path(o,r,'issues',i)),
     async *issues(o,r,query={},maxPages=20){
       for await(const item of list('issues')(o,r,query,maxPages))if(!item.pull_request)yield item
     },
-    pulls:list('pulls'), releases:list('releases'), commits:list('commits'),
+    contributors:list('contributors'), pulls:list('pulls'), releases:list('releases'), commits:list('commits'),
     createIssue:(o,r,body)=>request('POST',path(o,r,'issues'),{body}),
     comment:(o,r,i,text)=>request('POST',path(o,r,'issues',i,'comments'),{body:{body:text}})
   }
