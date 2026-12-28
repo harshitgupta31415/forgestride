@@ -239,6 +239,14 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
     async *issues(o,r,query={},maxPages=20){
       for await(const item of list('issues')(o,r,query,maxPages))if(!item.pull_request)yield item
     },
+    release(o,r,tag=null){
+      if(tag!==null&&(typeof tag!=='string'||!tag.trim()))throw TypeError('Expected a release tag')
+      return request('GET',path(o,r,'releases',...(tag===null?['latest']:['tags',tag])))
+    },
+    releaseAssets(o,r,id,query={},maxPages=20){
+      if(!Number.isSafeInteger(id)||id<1)throw RangeError('Expected a positive release ID')
+      return paginate(path(o,r,'releases',id,'assets'),query,maxPages)
+    },
     contributors:list('contributors'), pulls:list('pulls'), releases:list('releases'), commits:list('commits'),
     createIssue:(o,r,body)=>request('POST',path(o,r,'issues'),{body}),
     comment:(o,r,i,text)=>request('POST',path(o,r,'issues',i,'comments'),{body:{body:text}})

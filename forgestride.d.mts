@@ -22,7 +22,13 @@ export interface ContributorReport {
   coverage: Array<{repository:string; pages:number; truncated:boolean}>
   truncated: boolean
 }
+export interface ReleaseAsset {
+  id:number; name:string; size:number; state:string; browser_download_url:string;
+  digest?:string|null; content_type:string; download_count:number
+}
 export interface Client {
+ release(o:string,r:string,tag?:string|null):Promise<Result<Release>>
+ releaseAssets(o:string,r:string,id:number,query?:Query,maxPages?:number):AsyncGenerator<ReleaseAsset>
  getWithRetry<T=unknown>(path:Segment[],options?:{query?:Query;etag?:string;signal?:AbortSignal;maxAttempts?:number;maxWaitSeconds?:number}):Promise<Result<T|null>>
  clearContributorCache():void
  contributorReport(repositories:readonly string[],options?:{requestBudget?:number;maxPages?:number;conditional?:boolean;signal?:AbortSignal}):Promise<ContributorReport>
