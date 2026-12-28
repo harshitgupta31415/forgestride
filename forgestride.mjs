@@ -236,6 +236,68 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
 
 
     request,getWithRetry,paginate,contributorReport,clearContributorCache,
+
+
+    async *attemptPages(owner,repo,runId,{through,requests=10,resume,signal}={}){
+      const positive=n=>Number.isSafeInteger(n)&&n>0
+      if(!positive(runId)||!positive(through)||!positive(requests)||requests>100)
+        throw RangeError('Invalid run, final attempt or request budget')
+      const scope=core.route(path(owner,repo,'actions','runs',runId))
+      if(resume!==undefined&&(!resume||resume.scope!==scope||resume.through!==through||
+        !positive(resume.attempt)||resume.attempt>through||!positive(resume.page)))
+        throw TypeError('Cursor does not belong to this run')
+      let attempt=resume?.attempt??1,page=resume?.page??1
+      const seen=new Set()
+      let expected=resume?.expected??null
+      for(let used=0;used<requests&&attempt<=through;used++){
+        const res=await request('GET',path(owner,repo,'actions','runs',runId,'attempts',attempt,'jobs'),
+          {query:{page,per_page:100},signal})
+        const {total_count:total,jobs}=res.data??{}
+        if(!Number.isSafeInteger(total)||total<0||!Array.isArray(jobs)||jobs.length>100||
+           (expected!==null&&total!==expected))throw Error('Invalid or changed attempt. Restart this attempt.')
+        const items=jobs.map(row=>{
+          if(!positive(row?.id)||row.run_id!==runId||row.run_attempt!==attempt||typeof row.name!=='string'||
+            typeof row.status!=='string'||!(row.conclusion===null||typeof row.conclusion==='string')||seen.has(row.id))
+            throw Error('Invalid or duplicate job')
+          seen.add(row.id)
+          return {id:row.id,name:row.name,status:row.status,conclusion:row.conclusion}
+        })
+        if(!res.next&&(page-1)*100+items.length!==total||res.next&&items.length!==100)
+          throw Error('Incomplete attempt. Restart this attempt.')
+        const next=res.next?{scope,through,attempt,page:page+1,expected:total}:
+          attempt<through?{scope,through,attempt:attempt+1,page:1,expected:null}:null
+        yield {attempt,page,total,jobs:items,next:next&&{...next}}
+        if(!next)return
+        ;({attempt,page,expected}=next)
+      }
+    },
+    async workflowJobs(owner,repo,runId,{maxPages=10,filter='latest',signal}={}){
+      if(!Number.isSafeInteger(runId)||runId<1||!Number.isSafeInteger(maxPages)||
+         maxPages<1||maxPages>100||!['latest','all'].includes(filter))
+        throw RangeError('Invalid run ID, page limit or filter')
+      const jobs=[],seen=new Set()
+      let total,pages=0,more=true,changed=false
+      while(more&&pages<maxPages){
+        const res=await request('GET',path(owner,repo,'actions','runs',runId,'jobs'),
+          {query:{filter,page:++pages,per_page:100},signal})
+        const data=res.data
+        if(!Number.isSafeInteger(data?.total_count)||data.total_count<0||
+           !Array.isArray(data.jobs)||data.jobs.length>100)throw TypeError('Malformed jobs page')
+        total??=data.total_count
+        if(total!==data.total_count)changed=true
+        for(const row of data.jobs){
+          if(!Number.isSafeInteger(row?.id)||row.id<1||row.run_id!==runId||
+             typeof row.name!=='string'||typeof row.status!=='string'||
+             !(row.conclusion===null||typeof row.conclusion==='string'))throw TypeError('Malformed job')
+          if(seen.has(row.id)){changed=true;continue}
+          seen.add(row.id)
+          const {id,name,status,conclusion}=row
+          jobs.push({id,name,status,conclusion})
+        }
+        more=Boolean(res.next)
+      }
+      return {jobs,pages,total,incomplete:more||changed||jobs.length!==total}
+    },
     async checkSummary(owner,repo,sha,{maxPages=10,signal}={}){
       if(typeof sha!=='string'||!/^[a-f0-9]{40}$/i.test(sha)||
         !Number.isInteger(maxPages)||maxPages<1||maxPages>100)
