@@ -116,6 +116,43 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
     return result
   }
   const request=(method,path,options={})=>send(method,base+core.route(path,options.query),options)
+  // Retry is deliberately opt-in and restricted to one explicit GET.
+  async function getWithRetry(path,{query,etag,signal,maxAttempts=3,maxWaitSeconds=30}={}){
+    if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>5||
+       !Number.isFinite(maxWaitSeconds)||maxWaitSeconds<0||maxWaitSeconds>300)
+      throw RangeError('Use 1–5 attempts and a wait budget of 0–300 seconds')
+    const url=base+core.route(path,query)
+    let budget=maxWaitSeconds
+    for(let attempt=1;;attempt++){
+      signal?.throwIfAborted()
+      try{return await send('GET',url,{etag,signal})}
+      catch(error){
+        signal?.throwIfAborted()
+        if(!(error instanceof GitHubError)||attempt>=maxAttempts)throw error
+        const r=error.response
+        if(![403,429,502,503,504].includes(r.status))throw error
+        let wait=2**(attempt-1)
+        if(r.retryAfter!==null){
+          if(!/^[0-9]+$/.test(r.retryAfter))throw error
+          wait=Number(r.retryAfter)
+        }else if(r.remaining!=='0'&&[403,429].includes(r.status))throw error
+        if(r.remaining==='0'){
+          if(!r.reset||!/^[0-9]+$/.test(r.reset))throw error
+          wait=Math.max(wait,Number(r.reset)-Math.floor(Date.now()/1000))
+        }
+        if(wait>budget)throw error
+        budget-=wait
+        await new Promise((resolve,reject)=>{
+          const cancel=()=>{clearTimeout(timer);reject(signal.reason)}
+          const timer=setTimeout(()=>{
+            signal?.removeEventListener('abort',cancel)
+            resolve()
+          },wait*1000)
+          signal?.addEventListener('abort',cancel,{once:true})
+        })
+      }
+    }
+  }
   async function* paginate(path,query={},maxPages=20) {
     if(!Number.isSafeInteger(maxPages)||maxPages<1)throw RangeError('Expected positive maxPages')
     let url=base+core.route(path,query)
@@ -196,7 +233,7 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
     return {accounts,anonymous:totals[0],requests,coverage,truncated:coverage.some(r=>r.truncated)}
   }
   return {
-    request,paginate,contributorReport,clearContributorCache,
+    request,getWithRetry,paginate,contributorReport,clearContributorCache,
     repo:(o,r)=>request('GET',path(o,r)),
     issue:(o,r,i)=>request('GET',path(o,r,'issues',i)),
     async *issues(o,r,query={},maxPages=20){

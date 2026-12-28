@@ -23,6 +23,7 @@ export interface ContributorReport {
   truncated: boolean
 }
 export interface Client {
+ getWithRetry<T=unknown>(path:Segment[],options?:{query?:Query;etag?:string;signal?:AbortSignal;maxAttempts?:number;maxWaitSeconds?:number}):Promise<Result<T|null>>
  clearContributorCache():void
  contributorReport(repositories:readonly string[],options?:{requestBudget?:number;maxPages?:number;conditional?:boolean;signal?:AbortSignal}):Promise<ContributorReport>
  request<T=unknown>(method:'GET'|'POST'|'PATCH'|'PUT'|'DELETE',path:Segment[],options?:Options):Promise<Result<T|null>>
