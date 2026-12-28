@@ -28,7 +28,13 @@ export interface ReleaseAsset {
 }
 export interface PullFile {filename:string; status:string; additions:number; deletions:number; patch?:string}
 export interface PullReview {id:number; state:string; user:{login:string}|null; commit_id:string|null}
+export interface OpportunityReport {
+ tasks:Array<{repository:string;number:number;title:string}>
+ requests:number
+ incomplete:string[]
+}
 export interface Client {
+ opportunities(repositories:readonly string[],options?:{label?:string;requestBudget?:number;signal?:AbortSignal}):Promise<OpportunityReport>
  pullFiles(o:string,r:string,id:number,query?:Query,maxPages?:number):AsyncGenerator<PullFile>
  pullReviews(o:string,r:string,id:number,query?:Query,maxPages?:number):AsyncGenerator<PullReview>
  pullSummary(o:string,r:string,id:number,options?:{maxPages?:number}):Promise<{head:string;base:string;files:PullFile[];reviews:PullReview[];truncated:string[]}>

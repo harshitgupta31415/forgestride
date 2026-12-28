@@ -233,7 +233,42 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
     return {accounts,anonymous:totals[0],requests,coverage,truncated:coverage.some(r=>r.truncated)}
   }
   return {
+
     request,getWithRetry,paginate,contributorReport,clearContributorCache,
+    async opportunities(repositories,{label='good first issue',requestBudget=20,signal}={}){
+      if(!Array.isArray(repositories)||!repositories.length||repositories.length>1000||
+         typeof label!=='string'||!label.trim()||label.includes(',')||
+         !Number.isInteger(requestBudget)||requestBudget<1||requestBudget>1000)
+        throw RangeError('Invalid repository list, label or budget')
+      const seen=new Set(),tasks=[],pending=Array.from(repositories,name=>{
+        if(typeof name!=='string'||!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(name)||
+           name.length>256||seen.has(name.toLowerCase()))throw TypeError('Expected distinct owner/repo names')
+        seen.add(name.toLowerCase())
+        return {name,url:base+core.route(path(...name.split('/'),'issues'),
+          {state:'open',labels:label,per_page:100}),visited:new Set()}
+      })
+      const ids=new Set()
+      let requests=0
+      while(pending.length&&requests<requestBudget){
+        const entry=pending.shift()
+        if(entry.visited.has(entry.url))throw Error('Pagination loop')
+        entry.visited.add(entry.url)
+        const result=await send('GET',entry.url,{signal})
+        requests++
+        if(!Array.isArray(result.data))throw TypeError('Expected issue list')
+        for(const item of result.data){
+          if(item.pull_request||item.state!=='open'||!Array.isArray(item.assignees)||item.assignees.length)continue
+          if(!Number.isSafeInteger(item.number)||item.number<1||typeof item.title!=='string')
+            throw TypeError('Malformed issue')
+          const key=entry.name+'#'+item.number
+          if(ids.has(key))continue
+          ids.add(key)
+          tasks.push({repository:entry.name,number:item.number,title:item.title})
+        }
+        if(result.next){entry.url=result.next;pending.push(entry)}
+      }
+      return {tasks,requests,incomplete:pending.map(entry=>entry.name)}
+    },
     repo:(o,r)=>request('GET',path(o,r)),
     issue:(o,r,i)=>request('GET',path(o,r,'issues',i)),
     async *issues(o,r,query={},maxPages=20){
