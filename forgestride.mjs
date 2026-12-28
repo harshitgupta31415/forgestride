@@ -239,6 +239,35 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
     async *issues(o,r,query={},maxPages=20){
       for await(const item of list('issues')(o,r,query,maxPages))if(!item.pull_request)yield item
     },
+    pullFiles(o,r,id,query={},maxPages=20){
+      if(!Number.isSafeInteger(id)||id<1)throw RangeError('Invalid PR number')
+      return paginate(path(o,r,'pulls',id,'files'),query,maxPages)
+    },
+    pullReviews(o,r,id,query={},maxPages=20){
+      if(!Number.isSafeInteger(id)||id<1)throw RangeError('Invalid PR number')
+      return paginate(path(o,r,'pulls',id,'reviews'),query,maxPages)
+    },
+    async pullSummary(o,r,id,{maxPages=20}={}){
+      if(!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(maxPages)||maxPages<1)
+        throw RangeError('Invalid PR number or page limit')
+      const route=path(o,r,'pulls',id)
+      const before=(await request('GET',route)).data
+      const files=[],reviews=[],truncated=[]
+      for(const [resource,items] of [['files',files],['reviews',reviews]]){
+        for(let page=1;page<=maxPages;page++){
+          const res=await request('GET',[...route,resource],{query:{per_page:100,page}})
+          if(!Array.isArray(res.data))throw TypeError('Expected an array')
+          items.push(...res.data)
+          if(!res.next)break
+          if(page===maxPages)truncated.push(resource)
+        }
+      }
+      const after=(await request('GET',route)).data
+      if(!before.head?.sha||!before.base?.sha||before.head.sha!==after.head?.sha||
+        before.base.sha!==after.base?.sha)throw Error('Pull request changed during read')
+      if(after.changed_files!==files.length&&!truncated.includes('files'))truncated.push('files')
+      return {head:after.head.sha,base:after.base.sha,files,reviews,truncated}
+    },
     release(o,r,tag=null){
       if(tag!==null&&(typeof tag!=='string'||!tag.trim()))throw TypeError('Expected a release tag')
       return request('GET',path(o,r,'releases',...(tag===null?['latest']:['tags',tag])))

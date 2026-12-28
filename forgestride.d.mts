@@ -26,7 +26,12 @@ export interface ReleaseAsset {
   id:number; name:string; size:number; state:string; browser_download_url:string;
   digest?:string|null; content_type:string; download_count:number
 }
+export interface PullFile {filename:string; status:string; additions:number; deletions:number; patch?:string}
+export interface PullReview {id:number; state:string; user:{login:string}|null; commit_id:string|null}
 export interface Client {
+ pullFiles(o:string,r:string,id:number,query?:Query,maxPages?:number):AsyncGenerator<PullFile>
+ pullReviews(o:string,r:string,id:number,query?:Query,maxPages?:number):AsyncGenerator<PullReview>
+ pullSummary(o:string,r:string,id:number,options?:{maxPages?:number}):Promise<{head:string;base:string;files:PullFile[];reviews:PullReview[];truncated:string[]}>
  release(o:string,r:string,tag?:string|null):Promise<Result<Release>>
  releaseAssets(o:string,r:string,id:number,query?:Query,maxPages?:number):AsyncGenerator<ReleaseAsset>
  getWithRetry<T=unknown>(path:Segment[],options?:{query?:Query;etag?:string;signal?:AbortSignal;maxAttempts?:number;maxWaitSeconds?:number}):Promise<Result<T|null>>
