@@ -234,7 +234,39 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
   }
   return {
 
+
     request,getWithRetry,paginate,contributorReport,clearContributorCache,
+    async checkSummary(owner,repo,sha,{maxPages=10,signal}={}){
+      if(typeof sha!=='string'||!/^[a-f0-9]{40}$/i.test(sha)||
+        !Number.isInteger(maxPages)||maxPages<1||maxPages>100)
+        throw RangeError('Expected a full commit SHA and a page limit of 1–100')
+      const runs=[],seen=new Set()
+      let total,pages=0,next=true,changed=false
+      while(next&&pages<maxPages){
+        const page=await request('GET',path(owner,repo,'commits',sha,'check-runs'),
+          {query:{filter:'latest',page:++pages,per_page:100},signal})
+        const data=page.data
+        if(!Number.isSafeInteger(data?.total_count)||data.total_count<0||!Array.isArray(data.check_runs))
+          throw TypeError('Invalid check run response')
+        total??=data.total_count
+        if(total!==data.total_count)changed=true
+        for(const item of data.check_runs){
+          if(!Number.isSafeInteger(item.id)||item.id<1||item.head_sha!==sha.toLowerCase()||
+             typeof item.name!=='string'||typeof item.status!=='string'||
+             !(item.conclusion===null||typeof item.conclusion==='string'))
+            throw TypeError('Malformed check run or wrong commit')
+          if(seen.has(item.id)){changed=true;continue}
+          seen.add(item.id)
+          runs.push({id:item.id,name:item.name,status:item.status,conclusion:item.conclusion})
+        }
+        next=Boolean(page.next)
+      }
+      const incomplete=changed||next||runs.length!==total
+      const state=incomplete?'incomplete':!runs.length?'empty':
+        runs.some(r=>r.status!=='completed')?'pending':
+        runs.every(r=>r.conclusion==='success')?'success':'attention'
+      return {sha:sha.toLowerCase(),state,pages,total,runs}
+    },
     async opportunities(repositories,{label='good first issue',requestBudget=20,signal}={}){
       if(!Array.isArray(repositories)||!repositories.length||repositories.length>1000||
          typeof label!=='string'||!label.trim()||label.includes(',')||

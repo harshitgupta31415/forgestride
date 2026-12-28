@@ -33,7 +33,15 @@ export interface OpportunityReport {
  requests:number
  incomplete:string[]
 }
+export interface CheckSummary {
+ sha:string
+ state:'empty'|'incomplete'|'pending'|'success'|'attention'
+ pages:number
+ total:number
+ runs:Array<{id:number;name:string;status:string;conclusion:string|null}>
+}
 export interface Client {
+ checkSummary(owner:string,repo:string,sha:string,options?:{maxPages?:number;signal?:AbortSignal}):Promise<CheckSummary>
  opportunities(repositories:readonly string[],options?:{label?:string;requestBudget?:number;signal?:AbortSignal}):Promise<OpportunityReport>
  pullFiles(o:string,r:string,id:number,query?:Query,maxPages?:number):AsyncGenerator<PullFile>
  pullReviews(o:string,r:string,id:number,query?:Query,maxPages?:number):AsyncGenerator<PullReview>
