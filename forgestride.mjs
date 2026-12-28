@@ -111,6 +111,8 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
       reset:get('x-ratelimit-reset'),retryAfter:get('retry-after'),requestId:get('x-github-request-id'),next:null}
     if(!res.ok&&res.status!==304)throw new GitHubError(result)
     result.next=core.next(get('link'))
+    result.linkPresent=get('link')!==null
+    result.noStore=(get('cache-control')??'').toLowerCase().split(',').some(v=>v.trim()==='no-store')
     return result
   }
   const request=(method,path,options={})=>send(method,base+core.route(path,options.query),options)
@@ -129,7 +131,15 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
   }
   const path=(o,r,...rest)=>['repos',o,r,...rest]
   const list=resource=>(o,r,query={},maxPages=20)=>paginate(path(o,r,resource),query,maxPages)
-  async function contributorReport(repositories,{requestBudget=20,maxPages=5,signal}={}){
+  // Never share validators or response data across clients. A successful refresh
+  // replaces the entire previous snapshot, including stale pagination tails.
+  let snapshot=new Map(),generation=0
+  function clearContributorCache(){
+    generation++
+    snapshot=new Map()
+  }
+  async function contributorReport(repositories,{requestBudget=20,maxPages=5,conditional=false,signal}={}){
+    if(typeof conditional!=='boolean')throw TypeError('Expected a boolean conditional option')
     if(!Array.isArray(repositories)||!repositories.length||repositories.length>1000||
        ![requestBudget,maxPages].every(n=>Number.isInteger(n)&&n>0&&n<=1000))
       throw RangeError('Use 1–1000 repositories, requests and pages')
@@ -140,6 +150,8 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
       names.add(repository.toLowerCase())
       return [repository,base+core.route(path(...repository.split('/'),'contributors'),{anon:1,per_page:100})]
     })
+    const previous=conditional?snapshot:null,pending=new Map()
+    const ticket=conditional?++generation:0
     const slots=new Map(),pairs=[],coverage=[]
     let requests=0
     for(const [repository,first] of targets){
@@ -148,10 +160,15 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
       while(url&&requests<requestBudget&&pages<maxPages){
         if(seen.has(url))throw Error('Pagination loop')
         seen.add(url)
-        const response=await send('GET',url,{signal})
+        const cached=previous?.get(url)
+        const response=await send('GET',url,{signal,etag:cached?.etag})
         requests++
         pages++
-        const rows=response.status===204?[]:response.data
+        const reuse=response.status===304
+        if(reuse&&!cached)throw Error('304 without cached contributor page')
+        const rows=reuse?cached.rows:response.status===204?[]:response.data
+        const next=reuse&&!response.linkPresent?cached.next:response.next
+        const etag=response.etag||(reuse?cached.etag:null)
         if(!Array.isArray(rows)||rows.length>100)throw TypeError('Invalid contributor page')
         for(const item of rows){
           if(!Number.isSafeInteger(item?.contributions)||item.contributions<0)
@@ -165,17 +182,21 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
           }else if(item.login!=null)throw TypeError('Missing account ID')
           pairs.push(BigInt(slot),BigInt(item.contributions))
         }
-        url=response.next
+        if(conditional&&etag&&!response.noStore&&etag.length<=1024){
+          pending.set(url,{etag,next,rows:rows.map(({id,contributions})=>({id,contributions}))})
+        }
+        url=next
       }
       coverage.push({repository,pages,truncated:Boolean(url)})
     }
     const totals=core.aggregate(BigUint64Array.from(pairs),slots.size+1)
     const accounts=Array.from(slots,([id,slot])=>({id,contributions:totals[slot]}))
     accounts.sort((a,b)=>b.contributions-a.contributions||a.id-b.id)
+    if(conditional&&ticket===generation)snapshot=pending
     return {accounts,anonymous:totals[0],requests,coverage,truncated:coverage.some(r=>r.truncated)}
   }
   return {
-    request,paginate,contributorReport,
+    request,paginate,contributorReport,clearContributorCache,
     repo:(o,r)=>request('GET',path(o,r)),
     issue:(o,r,i)=>request('GET',path(o,r,'issues',i)),
     async *issues(o,r,query={},maxPages=20){

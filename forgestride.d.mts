@@ -3,7 +3,7 @@ export type Query = Record<string, Segment | null | undefined>
 export type Options = {query?:Query,body?:unknown,etag?:string,signal?:AbortSignal}
 export interface Result<T> {
  status:number; data:T; etag:string|null; remaining:string|null; reset:string|null;
- retryAfter:string|null; requestId:string|null; next:string|null
+ retryAfter:string|null; requestId:string|null; next:string|null; linkPresent:boolean; noStore:boolean
 }
 export interface Item {id:number; html_url:string; [key:string]:unknown}
 export interface Issue extends Item {number:number; title:string; state:string; body:string|null}
@@ -23,7 +23,8 @@ export interface ContributorReport {
   truncated: boolean
 }
 export interface Client {
- contributorReport(repositories:readonly string[],options?:{requestBudget?:number;maxPages?:number;signal?:AbortSignal}):Promise<ContributorReport>
+ clearContributorCache():void
+ contributorReport(repositories:readonly string[],options?:{requestBudget?:number;maxPages?:number;conditional?:boolean;signal?:AbortSignal}):Promise<ContributorReport>
  request<T=unknown>(method:'GET'|'POST'|'PATCH'|'PUT'|'DELETE',path:Segment[],options?:Options):Promise<Result<T|null>>
  paginate<T=unknown>(path:Segment[],query?:Query,maxPages?:number):AsyncGenerator<T>
  repo(o:string,r:string):Promise<Result<Repo>>
