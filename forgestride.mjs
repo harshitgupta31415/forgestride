@@ -247,8 +247,16 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
         !positive(resume.attempt)||resume.attempt>through||!positive(resume.page)))
         throw TypeError('Cursor does not belong to this run')
       let attempt=resume?.attempt??1,page=resume?.page??1
-      const seen=new Set()
       let expected=resume?.expected??null
+      if(page===1 ? expected!==null : !positive(expected)||(page-1)*100>=expected)
+        throw TypeError('Invalid checkpoint total')
+      const prior=resume?.jobIds
+      if(prior!==undefined&&(!Array.isArray(prior)||prior.length!==(page-1)*100||
+          prior.length>100000||!prior.every(positive)||new Set(prior).size!==prior.length))
+        throw TypeError('Invalid checkpoint jobs')
+      const seen=new Set(prior)
+      // Legacy mid-attempt cursors cannot attest to IDs on earlier pages.
+      let tracked=page===1||prior!==undefined
       for(let used=0;used<requests&&attempt<=through;used++){
         const res=await request('GET',path(owner,repo,'actions','runs',runId,'attempts',attempt,'jobs'),
           {query:{page,per_page:100},signal})
@@ -262,11 +270,16 @@ export async function createClient({token,source,fetch:transport=globalThis.fetc
           seen.add(row.id)
           return {id:row.id,name:row.name,status:row.status,conclusion:row.conclusion}
         })
-        if(!res.next&&(page-1)*100+items.length!==total||res.next&&items.length!==100)
+        if(!res.next&&(page-1)*100+items.length!==total||res.next&&(items.length!==100||page*100>=total))
           throw Error('Incomplete attempt. Restart this attempt.')
         const next=res.next?{scope,through,attempt,page:page+1,expected:total}:
           attempt<through?{scope,through,attempt:attempt+1,page:1,expected:null}:null
+        if(next&&res.next&&tracked){
+          if(seen.size>100000)throw RangeError('Attempt exceeds checkpoint capacity')
+          next.jobIds=[...seen]
+        }
         yield {attempt,page,total,jobs:items,next:next&&{...next}}
+        if(!res.next){seen.clear();tracked=true}
         if(!next)return
         ;({attempt,page,expected}=next)
       }
